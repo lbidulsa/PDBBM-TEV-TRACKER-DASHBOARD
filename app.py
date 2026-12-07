@@ -112,81 +112,88 @@ def clean_val(val, default="---"):
         return default
     return str(val).strip()
 
-def find_dept_columns(columns, dept_keyword):
-    """Finds the Remarks column and Date Reviewed column for a specific department (e.g., finance, accounting, budget, cash)."""
+def is_pure_date_or_time(text_val):
+    """Returns True if the cell contains only a date/time/timestamp (not text remarks)."""
+    s = str(text_val).strip()
+    if not s:
+        return True
+    # Pure date formats like 3/18/2026, 11/19/2026, 2026-03-18, Mar 18, 2026, etc.
+    if re.fullmatch(r'[\d\s/\-:APMapm.]+', s):
+        return True
+    if re.fullmatch(r'[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}(\s+\d{1,2}:\d{2}(:\d{2})?\s*(AM|PM)?)?', s, re.IGNORECASE):
+        return True
+    parsed = pd.to_datetime(s, errors='coerce')
+    # Only treat as pure date if there are no letters/words in the string
+    if pd.notna(parsed) and not re.search(r'[A-Za-z]', s):
+        return True
+    return False
+
+def get_text_remark(val):
+    """Returns the cell value only if it contains actual text remarks (not a date-only value)."""
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if not s or s.lower() == 'nan' or s == '---':
+        return ""
+    if is_pure_date_or_time(s):
+        return ""
+    return s
+
+def find_dept_remark_col(columns, dept_keyword):
+    """Finds the Remarks column for a specific department (excluding Date Reviewed columns)."""
     dept_low = dept_keyword.lower()
-    rem_col = None
-    date_col = None
-
     for c in columns:
         c_low = str(c).strip().lower()
-        if dept_low in c_low and ('remark' in c_low or 'note' in c_low or 'comment' in c_low or 'update' in c_low):
-            rem_col = c
-            break
-
+        if 'date' in c_low:
+            continue
+        if dept_low in c_low and any(k in c_low for k in ['remark', 'note', 'comment', 'update']):
+            return c
     for c in columns:
         c_low = str(c).strip().lower()
-        if dept_low in c_low and ('date' in c_low or 'review' in c_low):
-            date_col = c
-            break
+        if 'date' in c_low:
+            continue
+        if c_low == dept_low:
+            return c
+    return None
 
-    if not rem_col:
-        for c in columns:
-            c_low = str(c).strip().lower()
-            if c_low == dept_low:
-                rem_col = c
-                break
+def get_all_text_remark_columns(columns):
+    """Finds all remark/note/comment/update columns (excluding Date Reviewed columns)."""
+    cols = []
+    for c in columns:
+        c_low = str(c).strip().lower()
+        if 'date' in c_low:
+            continue
+        if any(k in c_low for k in ['remark', 'note', 'comment', 'update']):
+            cols.append(c)
+    return cols
 
-    return rem_col, date_col
+def extract_text_remarks_for_row(row, remark_cols, dept_rem_map):
+    """Collects non-empty text remarks across all remark columns for a record."""
+    items = []
+    seen = set()
 
-def resolve_dept_display(row, rem_col, date_col):
-    """Returns exact remarks/update if present; otherwise a specific pending status based on available fields."""
-    rem_val = clean_val(row.get(rem_col), default="") if rem_col else ""
-    dt_val = clean_val(row.get(date_col), default="") if date_col else ""
-
-    if rem_val and rem_val != "---":
-        if dt_val and dt_val != "---":
-            return f"{rem_val} ({dt_val})"
-        return rem_val
-
-    if dt_val and dt_val != "---":
-        return f"Pending Remarks (Reviewed: {dt_val})"
-
-    return "Pending / No Remarks Yet"
-
-def get_all_remark_columns(columns):
-    """Collects all remark/note/comment/update columns across departments."""
-    keywords = ['remark', 'note', 'comment', 'update']
-    return [c for c in columns if any(k in str(c).lower() for k in keywords)]
-
-def extract_all_remarks(row, remark_cols, dept_pairs):
-    """Collects all remarks from Remarks (Finance/Accounting/Budget/Cash) and any other remark columns."""
-    entries = []
-    seen_cols = set()
-
-    for dept_label, rem_col, date_col in dept_pairs:
-        if rem_col:
-            seen_cols.add(rem_col)
-            rem_val = clean_val(row.get(rem_col), default="")
-            dt_val = clean_val(row.get(date_col), default="") if date_col else ""
-            if rem_val and rem_val != "---":
-                text_out = f"{rem_val}  •  [Date: {dt_val}]" if (dt_val and dt_val != "---") else rem_val
-                entries.append((rem_col, text_out))
+    for dept_label, col in dept_rem_map:
+        if col and col not in seen:
+            seen.add(col)
+            txt = get_text_remark(row.get(col))
+            if txt:
+                items.append((col, txt))
 
     for col in remark_cols:
-        if col not in seen_cols:
-            val_str = clean_val(row.get(col), default="")
-            if val_str and val_str != "---":
-                entries.append((col, val_str))
+        if col not in seen:
+            seen.add(col)
+            txt = get_text_remark(row.get(col))
+            if txt:
+                items.append((col, txt))
 
-    return entries
+    return items
 
 def refresh_tev_data():
     st.cache_data.clear()
     st.toast("⚡ Refreshed latest TEV records!", icon="🔄")
 
 df_tev = load_tev_data()
-remark_cols = get_all_remark_columns(df_tev.columns) if not df_tev.empty else []
+text_remark_cols = get_all_text_remark_columns(df_tev.columns) if not df_tev.empty else []
 
 # ---------------------------------------------------------
 # 3. HIGH-CONTRAST NEON CYBERPUNK THEME + SECURITY CSS
@@ -301,13 +308,13 @@ st.markdown("""
         box-shadow: 0 0 20px rgba(255, 0, 127, 0.4) !important;
     }
 
-    .remark-update-box {
-        background: rgba(15, 23, 42, 0.9);
+    .remark-text-box {
+        background: rgba(15, 23, 42, 0.92);
         border-left: 4px solid #00F5FF;
         border-radius: 8px;
         padding: 10px 14px;
         margin-top: 8px;
-        color: #E2E8F0;
+        color: #F8FAFC;
         font-size: 13px;
     }
 
@@ -439,16 +446,16 @@ if not df_tev.empty:
 
     st.subheader(f"📋 TEV Claim Records ({len(df_searched)}) — Latest Dates First")
 
-    budget_rem_col, budget_dt_col = find_dept_columns(df_tev.columns, 'budget')
-    acct_rem_col, acct_dt_col = find_dept_columns(df_tev.columns, 'accounting')
-    cash_rem_col, cash_dt_col = find_dept_columns(df_tev.columns, 'cash')
-    fin_rem_col, fin_dt_col = find_dept_columns(df_tev.columns, 'finance')
+    budget_rem_col = find_dept_remark_col(df_tev.columns, 'budget')
+    acct_rem_col = find_dept_remark_col(df_tev.columns, 'accounting')
+    cash_rem_col = find_dept_remark_col(df_tev.columns, 'cash')
+    fin_rem_col = find_dept_remark_col(df_tev.columns, 'finance')
 
-    dept_pairs = [
-        ("Finance", fin_rem_col, fin_dt_col),
-        ("Accounting", acct_rem_col, acct_dt_col),
-        ("Budget", budget_rem_col, budget_dt_col),
-        ("Cash", cash_rem_col, cash_dt_col),
+    dept_rem_map = [
+        ("Finance", fin_rem_col),
+        ("Accounting", acct_rem_col),
+        ("Budget", budget_rem_col),
+        ("Cash", cash_rem_col),
     ]
 
     if df_searched.empty:
@@ -457,10 +464,10 @@ if not df_tev.empty:
         for idx, row in df_searched.iterrows():
             drn_val = clean_val(row.get(drn_col), "N/A")
             name_val = clean_val(row.get(name_col), "N/A")
-            row_updates = extract_all_remarks(row, remark_cols, dept_pairs)
+            row_text_remarks = extract_text_remarks_for_row(row, text_remark_cols, dept_rem_map)
 
-            updates_badge = f"  |  💬 {len(row_updates)} Remark(s)" if row_updates else ""
-            expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{updates_badge}"
+            remarks_badge = f"  |  💬 {len(row_text_remarks)} Remark(s)" if row_text_remarks else ""
+            expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{remarks_badge}"
 
             with st.expander(expander_title, expanded=False):
                 col_info, col_status, col_attach = st.columns([2, 2, 1.5])
@@ -477,29 +484,29 @@ if not df_tev.empty:
 
                 with col_status:
                     st.markdown("##### 🏛️ Department Tracking & Remarks")
-                    b_disp = resolve_dept_display(row, budget_rem_col, budget_dt_col)
-                    a_disp = resolve_dept_display(row, acct_rem_col, acct_dt_col)
-                    c_disp = resolve_dept_display(row, cash_rem_col, cash_dt_col)
-                    f_disp = resolve_dept_display(row, fin_rem_col, fin_dt_col)
+                    b_txt = get_text_remark(row.get(budget_rem_col)) or "Pending / Process"
+                    a_txt = get_text_remark(row.get(acct_rem_col)) or "Pending / Process"
+                    c_txt = get_text_remark(row.get(cash_rem_col)) or "Pending / Process"
+                    f_txt = get_text_remark(row.get(fin_rem_col)) or "Pending / Process"
 
-                    st.markdown(f"• **Budget:** `{b_disp}`")
-                    st.markdown(f"• **Accounting:** `{a_disp}`")
-                    st.markdown(f"• **Cash:** `{c_disp}`")
-                    st.markdown(f"• **Finance:** `{f_disp}`")
+                    st.markdown(f"• **Budget:** `{b_txt}`")
+                    st.markdown(f"• **Accounting:** `{a_txt}`")
+                    st.markdown(f"• **Cash:** `{c_txt}`")
+                    st.markdown(f"• **Finance:** `{f_txt}`")
 
-                    st.markdown("**💬 All Remarks / Updates:**")
-                    if row_updates:
-                        for u_label, u_text in row_updates:
+                    st.markdown("**💬 Remarks / Updates:**")
+                    if row_text_remarks:
+                        for r_col, r_text in row_text_remarks:
                             st.markdown(
                                 f"""
-                                <div class="remark-update-box">
-                                    <b>{u_label}:</b> {u_text}
+                                <div class="remark-text-box">
+                                    <b>{r_col}:</b> {r_text}
                                 </div>
                                 """,
                                 unsafe_allow_html=True,
                             )
                     else:
-                        st.caption("ℹ️ Walang naka-encode nga remarks/updates sa entry na ito.")
+                        st.caption("ℹ️ Walang naka-encode nga text remarks sa entry na ito.")
 
                 with col_attach:
                     st.markdown("##### 📎 Et. Al Attachment Verification")
