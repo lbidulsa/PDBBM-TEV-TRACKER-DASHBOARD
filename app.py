@@ -112,32 +112,53 @@ def clean_val(val, default="---"):
         return default
     return str(val).strip()
 
-def get_all_remark_columns(columns):
-    """Returns all columns related to remarks, notes, comments, or updates in order."""
-    keywords = ['remark', 'note', 'comment', 'update']
-    return [c for c in columns if any(k in str(c).lower() for k in keywords)]
+def find_column_by_keywords(columns, keywords):
+    """Finds the best matching column name case-insensitively."""
+    for kw in keywords:
+        for c in columns:
+            if str(c).strip().lower() == kw.lower():
+                return c
+    for kw in keywords:
+        for c in columns:
+            if kw.lower() in str(c).strip().lower():
+                return c
+    return None
 
-def extract_row_remarks(row, remark_cols):
-    """Collects non-empty remarks from all matching remark columns for a single row."""
-    items = []
-    for col in remark_cols:
+def get_all_update_and_remark_columns(columns):
+    """Collects FINANCE, ACCOUNTING, BUDGET, CASH plus any remark/note/comment/update columns."""
+    priority_exact = ['finance', 'accounting', 'budget', 'cash', 'treasury']
+    remark_words = ['remark', 'note', 'comment', 'update', 'status']
+    matched = []
+
+    for c in columns:
+        c_low = str(c).strip().lower()
+        if c_low in priority_exact or any(w in c_low for w in remark_words):
+            if c not in matched:
+                matched.append(c)
+
+    return matched
+
+def extract_row_updates_and_remarks(row, target_cols):
+    """Returns non-empty updates/remarks across FINANCE, ACCOUNTING, BUDGET, CASH, and remarks columns."""
+    entries = []
+    for col in target_cols:
         val = row.get(col)
         if pd.notna(val):
             val_str = str(val).strip()
-            if val_str and val_str.lower() != 'nan':
+            if val_str and val_str.lower() != 'nan' and val_str != '---':
                 label = (
                     col if not str(col).startswith('Unnamed:')
                     else f"Field {col.split(':')[1] if ':' in str(col) else str(col).split(' ')[-1]}"
                 )
-                items.append((label, val_str))
-    return items
+                entries.append((label, val_str))
+    return entries
 
 def refresh_tev_data():
     st.cache_data.clear()
     st.toast("⚡ Refreshed latest TEV records!", icon="🔄")
 
 df_tev = load_tev_data()
-remark_cols = get_all_remark_columns(df_tev.columns) if not df_tev.empty else []
+update_remark_cols = get_all_update_and_remark_columns(df_tev.columns) if not df_tev.empty else []
 
 # ---------------------------------------------------------
 # 3. HIGH-CONTRAST NEON CYBERPUNK THEME + SECURITY CSS
@@ -250,6 +271,16 @@ st.markdown("""
     .stExpander:hover {
         border-color: #FF007F !important;
         box-shadow: 0 0 20px rgba(255, 0, 127, 0.4) !important;
+    }
+
+    .remark-update-box {
+        background: rgba(15, 23, 42, 0.88);
+        border-left: 4px solid #00F5FF;
+        border-radius: 8px;
+        padding: 10px 14px;
+        margin-top: 8px;
+        color: #E2E8F0;
+        font-size: 13px;
     }
 
     section[data-testid="stSidebar"] {
@@ -365,7 +396,7 @@ if not df_tev.empty:
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    search_query = st.text_input("🔍 Quick Search (DRN #, Claimant / Et. Al, Station, Status, Remarks, etc.):", "")
+    search_query = st.text_input("🔍 Quick Search (DRN #, Claimant / Et. Al, Station, Finance, Accounting, Budget, Cash, Remarks):", "")
 
     if search_query:
         search_mask = df_filtered.astype(str).apply(
@@ -380,16 +411,21 @@ if not df_tev.empty:
 
     st.subheader(f"📋 TEV Claim Records ({len(df_searched)}) — Latest Dates First")
 
+    budget_col = find_column_by_keywords(df_tev.columns, ['budget'])
+    acct_col = find_column_by_keywords(df_tev.columns, ['accounting', 'acctng', 'acct'])
+    cash_col = find_column_by_keywords(df_tev.columns, ['cash', 'treasury', 'cashier'])
+    fin_col = find_column_by_keywords(df_tev.columns, ['finance'])
+
     if df_searched.empty:
         st.info("Walang nahanap na TEV record batay sa iyong hinahanap.")
     else:
         for idx, row in df_searched.iterrows():
             drn_val = clean_val(row.get(drn_col), "N/A")
             name_val = clean_val(row.get(name_col), "N/A")
-            row_remarks = extract_row_remarks(row, remark_cols)
+            row_updates = extract_row_updates_and_remarks(row, update_remark_cols)
 
-            remarks_badge = f"  |  💬 {len(row_remarks)} Remark(s)" if row_remarks else ""
-            expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{remarks_badge}"
+            updates_badge = f"  |  💬 {len(row_updates)} Update(s)" if row_updates else ""
+            expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{updates_badge}"
 
             with st.expander(expander_title, expanded=False):
                 col_info, col_status, col_attach = st.columns([2, 2, 1.5])
@@ -406,11 +442,6 @@ if not df_tev.empty:
 
                 with col_status:
                     st.markdown("##### 🏛️ Department Tracking & Remarks")
-                    budget_col = next((c for c in df_tev.columns if 'budget' in c.lower() and c not in remark_cols), None)
-                    acct_col = next((c for c in df_tev.columns if 'account' in c.lower() and c not in remark_cols), None)
-                    cash_col = next((c for c in df_tev.columns if ('cash' in c.lower() or 'treasury' in c.lower()) and c not in remark_cols), None)
-                    fin_col = next((c for c in df_tev.columns if 'finance' in c.lower() and c not in remark_cols), None)
-
                     b_val = clean_val(row.get(budget_col), "Pending / Process")
                     a_val = clean_val(row.get(acct_col), "Pending / Process")
                     c_val = clean_val(row.get(cash_col), "Pending / Process")
@@ -418,18 +449,22 @@ if not df_tev.empty:
 
                     st.markdown(f"• **Budget:** `{b_val}`")
                     st.markdown(f"• **Accounting:** `{a_val}`")
-                    st.markdown(f"• **Cashier:** `{c_val}`")
+                    st.markdown(f"• **Cash:** `{c_val}`")
                     st.markdown(f"• **Finance:** `{f_val}`")
 
-                    if row_remarks:
-                        st.markdown("**💬 Remarks / Updates:**")
-                        for r_label, r_text in row_remarks:
-                            if len(row_remarks) == 1:
-                                st.info(f"💬 **Remarks:** {r_text}")
-                            else:
-                                st.info(f"💬 **{r_label}:** {r_text}")
+                    st.markdown("**💬 All Remarks / Updates (Finance • Accounting • Budget • Cash):**")
+                    if row_updates:
+                        for u_label, u_text in row_updates:
+                            st.markdown(
+                                f"""
+                                <div class="remark-update-box">
+                                    <b>{u_label}:</b> {u_text}
+                                </div>
+                                """,
+                                unsafe_allow_html=True,
+                            )
                     else:
-                        st.caption("ℹ️ Walang naka-encode nga remarks sa entry na ito.")
+                        st.caption("ℹ️ Walang naka-encode nga remarks/updates sa entry na ito.")
 
                 with col_attach:
                     st.markdown("##### 📎 Et. Al Attachment Verification")
