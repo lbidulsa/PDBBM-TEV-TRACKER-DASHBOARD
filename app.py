@@ -117,11 +117,13 @@ def is_pure_date_or_time(text_val):
     s = str(text_val).strip()
     if not s:
         return True
+    # Pure date formats like 3/18/2026, 11/19/2026, 2026-03-18, Mar 18, 2026, etc.
     if re.fullmatch(r'[\d\s/\-:APMapm.]+', s):
         return True
     if re.fullmatch(r'[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}(\s+\d{1,2}:\d{2}(:\d{2})?\s*(AM|PM)?)?', s, re.IGNORECASE):
         return True
     parsed = pd.to_datetime(s, errors='coerce')
+    # Only treat as pure date if there are no letters/words in the string
     if pd.notna(parsed) and not re.search(r'[A-Za-z]', s):
         return True
     return False
@@ -154,47 +156,35 @@ def find_dept_remark_col(columns, dept_keyword):
             return c
     return None
 
-def get_all_remark_like_columns(columns):
-    """Finds all remark/note/comment/update/dept columns (excluding Date Reviewed columns)."""
+def get_all_text_remark_columns(columns):
+    """Finds all remark/note/comment/update columns (excluding Date Reviewed columns)."""
     cols = []
-    keywords = ['remark', 'note', 'comment', 'update', 'finance', 'accounting', 'budget', 'cash', 'treasury']
     for c in columns:
         c_low = str(c).strip().lower()
         if 'date' in c_low:
             continue
-        if any(k in c_low for k in keywords):
+        if any(k in c_low for k in ['remark', 'note', 'comment', 'update']):
             cols.append(c)
     return cols
 
-def extract_text_remarks_for_row(row, df_columns, dept_rem_map):
-    """Collects non-empty text remarks across remark/dept columns and any other text update columns."""
+def extract_text_remarks_for_row(row, remark_cols, dept_rem_map):
+    """Collects non-empty text remarks across all remark columns for a record."""
     items = []
-    seen_cols = set()
+    seen = set()
 
-    for _, col in dept_rem_map:
-        if col and col not in seen_cols:
-            seen_cols.add(col)
+    for dept_label, col in dept_rem_map:
+        if col and col not in seen:
+            seen.add(col)
             txt = get_text_remark(row.get(col))
             if txt:
                 items.append((col, txt))
 
-    for col in get_all_remark_like_columns(df_columns):
-        if col not in seen_cols:
-            seen_cols.add(col)
+    for col in remark_cols:
+        if col not in seen:
+            seen.add(col)
             txt = get_text_remark(row.get(col))
             if txt:
                 items.append((col, txt))
-
-    # Fallback: if still empty, check remaining non-basic, non-file columns for status/update text
-    basic_and_file_cols = set(df_columns[:6])
-    for col in df_columns:
-        if col in seen_cols or col in basic_and_file_cols:
-            continue
-        if 'date' in str(col).lower():
-            continue
-        txt = get_text_remark(row.get(col))
-        if txt and not any(ext in txt.lower() for ext in ['.jpg', '.jpeg', '.png', '.pdf', 'http://', 'https://', 'drive.google']):
-            items.append((col, txt))
 
     return items
 
@@ -203,6 +193,7 @@ def refresh_tev_data():
     st.toast("⚡ Refreshed latest TEV records!", icon="🔄")
 
 df_tev = load_tev_data()
+text_remark_cols = get_all_text_remark_columns(df_tev.columns) if not df_tev.empty else []
 
 # ---------------------------------------------------------
 # 3. HIGH-CONTRAST NEON CYBERPUNK THEME + SECURITY CSS
@@ -388,9 +379,6 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 if not df_tev.empty:
-    with st.expander("🛠️ Detected Sheet Column Headers (Check if needed)", expanded=False):
-        st.write(list(df_tev.columns))
-
     if selected_program != "All Programs" and program_col:
         df_filtered = df_tev[df_tev[program_col].astype(str) == selected_program].copy()
     else:
@@ -476,7 +464,7 @@ if not df_tev.empty:
         for idx, row in df_searched.iterrows():
             drn_val = clean_val(row.get(drn_col), "N/A")
             name_val = clean_val(row.get(name_col), "N/A")
-            row_text_remarks = extract_text_remarks_for_row(row, df_tev.columns, dept_rem_map)
+            row_text_remarks = extract_text_remarks_for_row(row, text_remark_cols, dept_rem_map)
 
             remarks_badge = f"  |  💬 {len(row_text_remarks)} Remark(s)" if row_text_remarks else ""
             expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{remarks_badge}"
