@@ -112,45 +112,73 @@ def clean_val(val, default="---"):
         return default
     return str(val).strip()
 
-def find_column_by_keywords(columns, keywords):
-    """Finds the best matching column name case-insensitively."""
-    for kw in keywords:
-        for c in columns:
-            if str(c).strip().lower() == kw.lower():
-                return c
-    for kw in keywords:
-        for c in columns:
-            if kw.lower() in str(c).strip().lower():
-                return c
-    return None
-
-def get_all_update_and_remark_columns(columns):
-    """Collects FINANCE, ACCOUNTING, BUDGET, CASH plus any remark/note/comment/update columns."""
-    priority_exact = ['finance', 'accounting', 'budget', 'cash', 'treasury']
-    remark_words = ['remark', 'note', 'comment', 'update', 'status']
-    matched = []
+def find_dept_columns(columns, dept_keyword):
+    """Finds the Remarks column and Date Reviewed column for a specific department (e.g., finance, accounting, budget, cash)."""
+    dept_low = dept_keyword.lower()
+    rem_col = None
+    date_col = None
 
     for c in columns:
         c_low = str(c).strip().lower()
-        if c_low in priority_exact or any(w in c_low for w in remark_words):
-            if c not in matched:
-                matched.append(c)
+        if dept_low in c_low and ('remark' in c_low or 'note' in c_low or 'comment' in c_low or 'update' in c_low):
+            rem_col = c
+            break
 
-    return matched
+    for c in columns:
+        c_low = str(c).strip().lower()
+        if dept_low in c_low and ('date' in c_low or 'review' in c_low):
+            date_col = c
+            break
 
-def extract_row_updates_and_remarks(row, target_cols):
-    """Returns non-empty updates/remarks across FINANCE, ACCOUNTING, BUDGET, CASH, and remarks columns."""
+    if not rem_col:
+        for c in columns:
+            c_low = str(c).strip().lower()
+            if c_low == dept_low:
+                rem_col = c
+                break
+
+    return rem_col, date_col
+
+def resolve_dept_display(row, rem_col, date_col):
+    """Returns exact remarks/update if present; otherwise a specific pending status based on available fields."""
+    rem_val = clean_val(row.get(rem_col), default="") if rem_col else ""
+    dt_val = clean_val(row.get(date_col), default="") if date_col else ""
+
+    if rem_val and rem_val != "---":
+        if dt_val and dt_val != "---":
+            return f"{rem_val} ({dt_val})"
+        return rem_val
+
+    if dt_val and dt_val != "---":
+        return f"Pending Remarks (Reviewed: {dt_val})"
+
+    return "Pending / No Remarks Yet"
+
+def get_all_remark_columns(columns):
+    """Collects all remark/note/comment/update columns across departments."""
+    keywords = ['remark', 'note', 'comment', 'update']
+    return [c for c in columns if any(k in str(c).lower() for k in keywords)]
+
+def extract_all_remarks(row, remark_cols, dept_pairs):
+    """Collects all remarks from Remarks (Finance/Accounting/Budget/Cash) and any other remark columns."""
     entries = []
-    for col in target_cols:
-        val = row.get(col)
-        if pd.notna(val):
-            val_str = str(val).strip()
-            if val_str and val_str.lower() != 'nan' and val_str != '---':
-                label = (
-                    col if not str(col).startswith('Unnamed:')
-                    else f"Field {col.split(':')[1] if ':' in str(col) else str(col).split(' ')[-1]}"
-                )
-                entries.append((label, val_str))
+    seen_cols = set()
+
+    for dept_label, rem_col, date_col in dept_pairs:
+        if rem_col:
+            seen_cols.add(rem_col)
+            rem_val = clean_val(row.get(rem_col), default="")
+            dt_val = clean_val(row.get(date_col), default="") if date_col else ""
+            if rem_val and rem_val != "---":
+                text_out = f"{rem_val}  •  [Date: {dt_val}]" if (dt_val and dt_val != "---") else rem_val
+                entries.append((rem_col, text_out))
+
+    for col in remark_cols:
+        if col not in seen_cols:
+            val_str = clean_val(row.get(col), default="")
+            if val_str and val_str != "---":
+                entries.append((col, val_str))
+
     return entries
 
 def refresh_tev_data():
@@ -158,7 +186,7 @@ def refresh_tev_data():
     st.toast("⚡ Refreshed latest TEV records!", icon="🔄")
 
 df_tev = load_tev_data()
-update_remark_cols = get_all_update_and_remark_columns(df_tev.columns) if not df_tev.empty else []
+remark_cols = get_all_remark_columns(df_tev.columns) if not df_tev.empty else []
 
 # ---------------------------------------------------------
 # 3. HIGH-CONTRAST NEON CYBERPUNK THEME + SECURITY CSS
@@ -274,7 +302,7 @@ st.markdown("""
     }
 
     .remark-update-box {
-        background: rgba(15, 23, 42, 0.88);
+        background: rgba(15, 23, 42, 0.9);
         border-left: 4px solid #00F5FF;
         border-radius: 8px;
         padding: 10px 14px;
@@ -396,7 +424,7 @@ if not df_tev.empty:
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    search_query = st.text_input("🔍 Quick Search (DRN #, Claimant / Et. Al, Station, Finance, Accounting, Budget, Cash, Remarks):", "")
+    search_query = st.text_input("🔍 Quick Search (DRN #, Claimant / Et. Al, Station, Remarks, Updates, etc.):", "")
 
     if search_query:
         search_mask = df_filtered.astype(str).apply(
@@ -411,10 +439,17 @@ if not df_tev.empty:
 
     st.subheader(f"📋 TEV Claim Records ({len(df_searched)}) — Latest Dates First")
 
-    budget_col = find_column_by_keywords(df_tev.columns, ['budget'])
-    acct_col = find_column_by_keywords(df_tev.columns, ['accounting', 'acctng', 'acct'])
-    cash_col = find_column_by_keywords(df_tev.columns, ['cash', 'treasury', 'cashier'])
-    fin_col = find_column_by_keywords(df_tev.columns, ['finance'])
+    budget_rem_col, budget_dt_col = find_dept_columns(df_tev.columns, 'budget')
+    acct_rem_col, acct_dt_col = find_dept_columns(df_tev.columns, 'accounting')
+    cash_rem_col, cash_dt_col = find_dept_columns(df_tev.columns, 'cash')
+    fin_rem_col, fin_dt_col = find_dept_columns(df_tev.columns, 'finance')
+
+    dept_pairs = [
+        ("Finance", fin_rem_col, fin_dt_col),
+        ("Accounting", acct_rem_col, acct_dt_col),
+        ("Budget", budget_rem_col, budget_dt_col),
+        ("Cash", cash_rem_col, cash_dt_col),
+    ]
 
     if df_searched.empty:
         st.info("Walang nahanap na TEV record batay sa iyong hinahanap.")
@@ -422,9 +457,9 @@ if not df_tev.empty:
         for idx, row in df_searched.iterrows():
             drn_val = clean_val(row.get(drn_col), "N/A")
             name_val = clean_val(row.get(name_col), "N/A")
-            row_updates = extract_row_updates_and_remarks(row, update_remark_cols)
+            row_updates = extract_all_remarks(row, remark_cols, dept_pairs)
 
-            updates_badge = f"  |  💬 {len(row_updates)} Update(s)" if row_updates else ""
+            updates_badge = f"  |  💬 {len(row_updates)} Remark(s)" if row_updates else ""
             expander_title = f"📄 DRN: {drn_val}  |  Claimant/Et.Al: {name_val}{updates_badge}"
 
             with st.expander(expander_title, expanded=False):
@@ -442,17 +477,17 @@ if not df_tev.empty:
 
                 with col_status:
                     st.markdown("##### 🏛️ Department Tracking & Remarks")
-                    b_val = clean_val(row.get(budget_col), "Pending / Process")
-                    a_val = clean_val(row.get(acct_col), "Pending / Process")
-                    c_val = clean_val(row.get(cash_col), "Pending / Process")
-                    f_val = clean_val(row.get(fin_col), "Pending / Process")
+                    b_disp = resolve_dept_display(row, budget_rem_col, budget_dt_col)
+                    a_disp = resolve_dept_display(row, acct_rem_col, acct_dt_col)
+                    c_disp = resolve_dept_display(row, cash_rem_col, cash_dt_col)
+                    f_disp = resolve_dept_display(row, fin_rem_col, fin_dt_col)
 
-                    st.markdown(f"• **Budget:** `{b_val}`")
-                    st.markdown(f"• **Accounting:** `{a_val}`")
-                    st.markdown(f"• **Cash:** `{c_val}`")
-                    st.markdown(f"• **Finance:** `{f_val}`")
+                    st.markdown(f"• **Budget:** `{b_disp}`")
+                    st.markdown(f"• **Accounting:** `{a_disp}`")
+                    st.markdown(f"• **Cash:** `{c_disp}`")
+                    st.markdown(f"• **Finance:** `{f_disp}`")
 
-                    st.markdown("**💬 All Remarks / Updates (Finance • Accounting • Budget • Cash):**")
+                    st.markdown("**💬 All Remarks / Updates:**")
                     if row_updates:
                         for u_label, u_text in row_updates:
                             st.markdown(
